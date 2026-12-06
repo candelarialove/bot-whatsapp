@@ -2,6 +2,12 @@ const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = requi
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const qrcode = require('qrcode-terminal');
 const pino = require('pino');
+const express = require('express');
+
+// Esto es para que Render no diga "No open ports"
+const app = express();
+app.get('/', (req, res) => res.send('Bot WhatsApp + Gemini activo ✅'));
+app.listen(process.env.PORT || 3000, () => console.log('Servidor web activo'));
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
@@ -12,7 +18,8 @@ async function start() {
     auth: state,
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
-    browser: ["Bot Gemini", "Chrome", "1.0"]
+    browser: ["Bot Gemini", "Chrome", "1.0"],
+    syncFullHistory: false
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -25,9 +32,13 @@ async function start() {
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
-      const shouldReconnect = code !== DisconnectReason.loggedOut;
-      console.log('Desconectado, reconectando...', shouldReconnect);
-      if (shouldReconnect) start();
+      console.log('Desconectado, codigo:', code);
+      if (code !== DisconnectReason.loggedOut) {
+        console.log('Reintentando en 3 segundos...');
+        setTimeout(() => start(), 3000);
+      } else {
+        console.log('Sesion cerrada, borra la carpeta auth y vuelve a escanear');
+      }
     } else if (connection === 'open') {
       console.log('¡CONECTADO A WHATSAPP!');
     }
