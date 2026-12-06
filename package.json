@@ -3,6 +3,10 @@
     "@whiskeysockets/baileys": "latest",
     "qrcode-terminal": "latest",
     "express": "latest",
-    "@supabase/supabase-js": "^2.0.0"
+    "@supabase/supabase-js": "^2.0.0",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": "22.x"
   }
 }
