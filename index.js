@@ -1,7 +1,9 @@
+global.WebSocket = require('ws');
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const app = express();
 app.use(express.json());
+
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 const TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
@@ -39,6 +41,15 @@ async function enviarMensaje(to, text) {
   console.log('Respuesta Meta al enviar:', JSON.stringify(d));
 }
 
+async function enviarImagen(to, imageUrl, caption) {
+  const r = await fetch(`https://graph.facebook.com/v21.0/${PHONE_ID}/messages`, {
+    method: 'POST', headers: { 'Authorization': `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', to: to, type: 'image', image: { link: imageUrl, caption: caption } })
+  });
+  const d = await r.json();
+  console.log('Respuesta Meta imagen:', JSON.stringify(d));
+}
+
 app.post('/webhook', async (req, res) => {
   console.log('LLEGÓ MENSAJE:', JSON.stringify(req.body).slice(0,1000));
   try {
@@ -51,9 +62,7 @@ app.post('/webhook', async (req, res) => {
       const { data, error } = await supabase.from('productos').select('*');
       console.log('Productos:', data, 'Error supabase:', error);
       await enviarMensaje(from, 'Con gusto le comparto nuestro catálogo de llaveros:');
-      for (let p of (data || [])) { 
-        await fetch(`https://graph.facebook.com/v21.0/${PHONE_ID}/messages`, { method: 'POST', headers: { 'Authorization': `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ messaging_product: 'whatsapp', to: from, type: 'image', image: { link: p.foto, caption: `*${p.nombre}*\nPrecio: $${p.precio}\n${p.descripcion}\nStock: ${p.stock}\n\nPara pedir escriba: quiero ${p.nombre}` } }) });
-      }
+      for (let p of (data || [])) { await enviarImagen(from, p.foto, `*${p.nombre}*\nPrecio: $${p.precio}\n${p.descripcion}\nStock: ${p.stock}\n\nPara pedir escriba: quiero ${p.nombre}`); }
       return res.sendStatus(200);
     }
     if (t.startsWith('quiero')) {
@@ -67,5 +76,6 @@ app.post('/webhook', async (req, res) => {
     res.sendStatus(200);
   } catch(e){ console.log('ERROR EN WEBHOOK:', e); res.sendStatus(200); }
 });
+
 app.get('/', (req,res)=>res.send('Bot oficial activo'));
 app.listen(process.env.PORT || 10000, ()=>console.log('Server en '+(process.env.PORT || 10000)));
