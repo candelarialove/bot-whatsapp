@@ -11,7 +11,8 @@ async function start() {
   const sock = makeWASocket({
     auth: state,
     logger: pino({ level: 'silent' }),
-    printQRInTerminal: false
+    printQRInTerminal: false,
+    browser: ["Bot Gemini", "Chrome", "1.0"]
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -19,11 +20,12 @@ async function start() {
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
-      console.log('ESCANEA ESTE QR CON TU WHATSAPP:');
+      console.log('=== ESCANEA ESTE QR CON TU WHATSAPP ===');
       qrcode.generate(qr, { small: true });
     }
     if (connection === 'close') {
-      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+      const code = lastDisconnect?.error?.output?.statusCode;
+      const shouldReconnect = code !== DisconnectReason.loggedOut;
       console.log('Desconectado, reconectando...', shouldReconnect);
       if (shouldReconnect) start();
     } else if (connection === 'open') {
@@ -48,4 +50,5 @@ async function start() {
     }
   });
 }
+
 start();
