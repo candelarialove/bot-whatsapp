@@ -1,3 +1,6 @@
+const WebSocket = require('ws');
+global.WebSocket = WebSocket;
+
 const { default: makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const express = require('express');
@@ -5,10 +8,13 @@ const { createClient } = require('@supabase/supabase-js');
 
 const app = express();
 app.get('/', (req, res) => res.send('Bot activo'));
-app.listen(10000, () => console.log('Server en 10000'));
+const PORT = process.env.PORT || 10000;
+app.listen(PORT, () => console.log('Server en ' + PORT));
 
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+// Acepta cualquiera de las 3 llaves que tengas en Railway
+const SUPABASE_KEY = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
+const supabase = createClient(process.env.SUPABASE_URL, SUPABASE_KEY);
 
 async function getProductos() {
   const { data } = await supabase.from('productos').select('*');
