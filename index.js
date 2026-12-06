@@ -15,11 +15,12 @@ if (!process.env.GEMINI_API_KEY || !process.env.SUPABASE_URL || !supabaseKey) {
   console.error('Faltan variables de entorno (GEMINI_API_KEY, SUPABASE_URL o clave Supabase).');
   process.exit(1);
 }
-const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 const TZ = 'America/Mexico_City';
 const REMINDER_AFTER_MIN = 30;      // recordatorio si dejó el pedido a medias
 const SURVEY_EXPIRE_HOURS = 24;     // la encuesta se descarta tras 24 h sin actividad
 const HISTORY_MESSAGES = 8;         // intercambios que recuerda la IA
+const RETRY_DELAYS_MS = [60 * 1000, 3 * 60 * 1000]; // si Gemini no responde: reintenta a 1 y 3 min
 
 const supabase = createClient(process.env.SUPABASE_URL, supabaseKey, {
   auth: { persistSession: false, autoRefreshToken: false },
@@ -333,6 +334,55 @@ setInterval(async () => {
   } catch (err) { console.log('Error en recordatorios:', err.message); }
 }, 5 * 60 * 1000);
 
+// Preguntas que quedaron sin responder porque Gemini estaba ocupado: numero -> { timers, texto }
+const pendientes = new Map();
+
+// Al cliente ya se le dijo "En un momento te contestamos"; aquí cumplimos la promesa en silencio.
+// La respuesta llega sola, sin ningún aviso extra.
+function programarReintentos({ jid, numero, nombre, texto }) {
+  const timers = [];
+  const entrada = { timers, texto };
+  pendientes.set(numero, entrada);
+
+  RETRY_DELAYS_MS.forEach((delayMs, idx) => {
+    const esUltimo = idx === RETRY_DELAYS_MS.length - 1;
+    timers.push(setTimeout(() => {
+      encolar(numero, async () => {
+        if (pendientes.get(numero) !== entrada) return; // ya se respondió o llegó otro mensaje
+        const sock = sockActual;
+        if (!sock) { if (esUltimo) pendientes.delete(numero); return; }
+        try {
+          // Si mientras tanto empezó un pedido, no interrumpimos
+          if (await cargarEncuesta(numero)) { timers.forEach(clearTimeout); pendientes.delete(numero); return; }
+
+          const productos = await obtenerProductos();
+          let respuesta = await responderConIA(numero, texto, productos);
+          const quierePedido = respuesta.includes('[[PEDIDO]]');
+          respuesta = respuesta.replace(/\[\[PEDIDO\]\]/g, '').trim();
+
+          timers.forEach(clearTimeout);
+          pendientes.delete(numero);
+          if (respuesta) {
+            await guardarMensaje(numero, nombre, texto, respuesta);
+            await enviarHumano(sock, jid, respuesta);
+          }
+          if (quierePedido) await iniciarEncuesta(sock, jid, numero);
+        } catch (err) {
+          console.log(`Reintento ${idx + 1} falló:`, err.message);
+          if (esUltimo) {
+            pendientes.delete(numero);
+            try {
+              const productos = await obtenerProductos();
+              const base = productos.length ? textoCatalogo(productos) + '\n\n' : '';
+              await sock.sendMessage(jid, { text: `${base}Si quieres pedir algo escribe *realizar pedido* y lo apartamos 😊` });
+            } catch (_) {}
+          }
+        }
+      });
+    }, delayMs));
+  });
+}
+
 async function procesarMensaje(sock, msg) {
   const jid = msg.key.remoteJid;
   const m = msg.message;
@@ -383,13 +433,23 @@ async function procesarMensaje(sock, msg) {
 
   // ---- Conversación con IA ----
   const productos = await obtenerProductos();
+
+  // Si ya había una pregunta esperando respuesta, la juntamos con este mensaje para no perderla
+  let textoIA = texto;
+  const previo = pendientes.get(numero);
+  if (previo) {
+    previo.timers.forEach(clearTimeout);
+    pendientes.delete(numero);
+    textoIA = `${previo.texto}\n${texto}`;
+  }
+
   try {
     await sock.sendPresenceUpdate('composing', jid);
-    let respuesta = await responderConIA(numero, texto, productos);
+    let respuesta = await responderConIA(numero, textoIA, productos);
     const quierePedido = respuesta.includes('[[PEDIDO]]');
     respuesta = respuesta.replace(/\[\[PEDIDO\]\]/g, '').trim();
     if (respuesta) {
-      await guardarMensaje(numero, nombre, texto, respuesta);
+      await guardarMensaje(numero, nombre, textoIA, respuesta);
       await enviarHumano(sock, jid, respuesta);
     }
     if (quierePedido) await iniciarEncuesta(sock, jid, numero);
@@ -397,10 +457,10 @@ async function procesarMensaje(sock, msg) {
     console.log('Error Gemini:', e.message);
     try {
       await sock.sendPresenceUpdate('paused', jid);
-      // Nunca dejamos al cliente sin respuesta: le damos el catálogo y el camino directo al pedido
-      const base = productos.length ? textoCatalogo(productos) + '\n\n' : '';
-      await sock.sendMessage(jid, { text: `Dame un momentito 🙏 mientras tanto, esto es lo que tenemos:\n\n${base}Si quieres pedir algo escribe *realizar pedido* y lo apartamos.` });
+      // Solo avisamos una vez; si ya se le dijo, no lo repetimos
+      if (!previo) await sock.sendMessage(jid, { text: 'En un momento te contestamos 🙏' });
     } catch (_) {}
+    programarReintentos({ jid, numero, nombre, texto: textoIA });
   }
 }
 
