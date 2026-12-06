@@ -40,6 +40,7 @@ client.on('disconnected', (reason) => {
 });
 
 client.on('message', async (msg) => {
+    console.log('LLEGÓ MENSAJE:', msg.body, 'DE:', msg.from);
     try {
         const texto = (msg.body || '').toLowerCase().trim();
         if (texto === 'hola') {
