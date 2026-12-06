@@ -12,7 +12,6 @@ const PORT = process.env.PORT || 10000;
 app.listen(PORT, () => console.log('Server en ' + PORT));
 
 const GEMINI_KEY = process.env.GEMINI_API_KEY;
-// Acepta cualquiera de las 3 llaves que tengas en Railway
 const SUPABASE_KEY = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
 const supabase = createClient(process.env.SUPABASE_URL, SUPABASE_KEY);
 
@@ -58,9 +57,26 @@ async function startBot() {
   });
 
   sock.ev.on('creds.update', saveCreds);
+
+  // Si no está vinculado, pide código de emparejamiento
+  if (!sock.authState.creds.registered) {
+    const phoneNumber = process.env.PHONE_NUMBER;
+    if (phoneNumber) {
+      setTimeout(async () => {
+        try {
+          const code = await sock.requestPairingCode(phoneNumber);
+          console.log('=== CODIGO DE VINCULACION ===');
+          console.log(code);
+          console.log('=============================');
+        } catch (e) {
+          console.log('Error pidiendo codigo:', e);
+        }
+      }, 3000);
+    }
+  }
+
   sock.ev.on('connection.update', (update) => {
-    const { connection, qr } = update;
-    if (qr) console.log('QR:', qr);
+    const { connection } = update;
     if (connection === 'open') console.log('Conectado!');
   });
 
