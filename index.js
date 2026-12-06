@@ -1,74 +1,51 @@
-const express = require('express');
-const axios = require('axios');
-const app = express();
-app.use(express.json());
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const { GoogleGenerativeAI } = require('@google/generative-ai');
+const qrcode = require('qrcode-terminal');
+const pino = require('pino');
 
-const TOKEN = process.env.WHATSAPP_TOKEN;
-const PHONE_ID = process.env.PHONE_ID;
-const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
-const GEMINI_KEY = process.env.GEMINI_API_KEY;
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
 
-console.log('ENV check - TOKEN existe?', !!TOKEN, 'PHONE_ID:', PHONE_ID, 'VERIFY:', !!VERIFY_TOKEN, 'GEMINI:', !!GEMINI_KEY);
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState('auth');
+  const sock = makeWASocket({
+    auth: state,
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false
+  });
 
-// 1. Verificación del webhook
-app.get('/webhook', (req, res) => {
-  const mode = req.query['hub.mode'];
-  const token = req.query['hub.verify_token'];
-  const challenge = req.query['hub.challenge'];
+  sock.ev.on('creds.update', saveCreds);
 
-  if (mode === 'subscribe' && token === VERIFY_TOKEN) {
-    console.log('WEBHOOK VERIFICADO');
-    res.status(200).send(challenge);
-  } else {
-    res.sendStatus(403);
-  }
-});
-
-// 2. Recibir mensajes
-app.post('/webhook', async (req, res) => {
-  console.log('LLEGÓ MENSAJE:', JSON.stringify(req.body));
-
-  try {
-    const entry = req.body.entry?.[0]?.changes?.[0]?.value;
-    const msg = entry?.messages?.[0];
-
-    if (msg && msg.type === 'text') {
-      const from = msg.from;
-      const texto = msg.text.body;
-      console.log('De:', from, 'Texto:', texto);
-
-      // --- LÍNEA CORREGIDA: modelo nuevo ---
-      const geminiRes = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_KEY}`,
-        {
-          contents: [{ parts: [{ text: `Eres un asistente de WhatsApp útil y amigable. Responde corto. Usuario dice: ${texto}` }] }]
-        }
-      );
-
-      const respuesta = geminiRes.data.candidates?.[0]?.content?.parts?.[0]?.text || 'No te entendí, ¿me repites?';
-      console.log('Gemini respuesta:', respuesta);
-
-      console.log('Intentando enviar a', from, 'con PHONE_ID', PHONE_ID);
-      const send = await axios.post(
-        `https://graph.facebook.com/v21.0/${PHONE_ID}/messages`,
-        {
-          messaging_product: 'whatsapp',
-          to: from,
-          type: 'text',
-          text: { body: respuesta }
-        },
-        { headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' } }
-      );
-      console.log('Respuesta Meta al enviar:', JSON.stringify(send.data));
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect, qr } = update;
+    if (qr) {
+      console.log('ESCANEA ESTE QR CON TU WHATSAPP:');
+      qrcode.generate(qr, { small: true });
     }
-  } catch (e) {
-    console.log('ERROR:', e.response?.data || e.message);
-  }
+    if (connection === 'close') {
+      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+      console.log('Desconectado, reconectando...', shouldReconnect);
+      if (shouldReconnect) start();
+    } else if (connection === 'open') {
+      console.log('¡CONECTADO A WHATSAPP!');
+    }
+  });
 
-  res.sendStatus(200);
-});
+  sock.ev.on('messages.upsert', async ({ messages }) => {
+    const msg = messages[0];
+    if (!msg.message || msg.key.fromMe) return;
+    const texto = msg.message.conversation || msg.message.extendedTextMessage?.text;
+    if (!texto) return;
 
-app.get('/', (req, res) => res.send('Bot activo'));
-
-const PORT = process.env.PORT || 10000;
-app.listen(PORT, () => console.log('Server en', PORT));
+    console.log('Mensaje recibido:', texto);
+    try {
+      const result = await model.generateContent(`Eres un asistente amigable de WhatsApp. Responde corto y en español. Mensaje: ${texto}`);
+      const respuesta = result.response.text();
+      await sock.sendMessage(msg.key.remoteJid, { text: respuesta });
+    } catch (e) {
+      console.log('Error Gemini:', e.message);
+      await sock.sendMessage(msg.key.remoteJid, { text: 'Perdón, ando fallando tantito, intenta de nuevo.' });
+    }
+  });
+}
+start();
