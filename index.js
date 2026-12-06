@@ -7,7 +7,22 @@ const client = new Client({
     authStrategy: new LocalAuth(),
     puppeteer: {
         headless: true,
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-gpu', '--disable-dev-shm-usage']
+        args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+            '--single-process',
+            '--no-zygote',
+            '--disable-extensions',
+            '--disable-background-networking',
+            '--disable-sync',
+            '--disable-translate',
+            '--metrics-recording-only',
+            '--mute-audio',
+            '--no-first-run',
+            '--safebrowsing-disable-auto-update'
+        ]
     }
 });
 
@@ -20,12 +35,21 @@ client.on('ready', () => {
     console.log('¡Ya está conectado el bot en la nube!');
 });
 
+client.on('disconnected', (reason) => {
+    console.log('Se desconectó:', reason);
+});
+
 client.on('message', async (msg) => {
-    if (msg.body.toLowerCase() === 'hola') {
-        msg.reply('Hola wey, soy tu bot, ya jalo 🤖 ¿en qué te ayudo?');
-    }
-    if (msg.body.toLowerCase() === 'ping') {
-        msg.reply('pong 🏓');
+    try {
+        const texto = (msg.body || '').toLowerCase().trim();
+        if (texto === 'hola') {
+            await msg.reply('Hola wey, soy tu bot, ya jalo 🤖 ¿en qué te ayudo?');
+        }
+        if (texto === 'ping') {
+            await msg.reply('pong 🏓');
+        }
+    } catch (e) {
+        console.log('Error en mensaje:', e.message);
     }
 });
 
