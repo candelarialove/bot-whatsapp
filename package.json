@@ -1,11 +1,12 @@
 {
-  "name": "bot-whatsapp",
-  "version": "1.0.0",
-  "main": "index.js",
-  "scripts": { "start": "node index.js" },
-  "dependencies": {
-    "express": "^4.18.2",
-    "@supabase/supabase-js": "2.39.3",
-    "ws": "^8.18.0"
+  "nombre": "bot-whatsapp",
+  "versión": "1.0.0",
+  "principal": "index.js",
+  "scripts": { "Start": "index.js del nodo" },
+  "dependencias": {
+    "Express": "^4.18.2",
+    "axios": "^1.7.7",
+    "@supabase/supabase-js": "^2.39.3",
+    "WS": "^8.18.0"
   }
 }
