@@ -1,57 +1,59 @@
 const http = require('http');
 http.createServer((req, res) => { res.end('Bot activo'); }).listen(process.env.PORT || 3000);
-const { Client, LocalAuth } = require('whatsapp-web.js');
+
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const qrcode = require('qrcode-terminal');
+const pino = require('pino');
 
-const client = new Client({
-    authStrategy: new LocalAuth(),
-    puppeteer: {
-        headless: true,
-        args: [
-            '--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-dev-shm-usage',
-            '--disable-gpu',
-            '--single-process',
-            '--no-zygote',
-            '--disable-extensions',
-            '--disable-background-networking',
-            '--disable-sync',
-            '--disable-translate',
-            '--metrics-recording-only',
-            '--mute-audio',
-            '--no-first-run',
-            '--safebrowsing-disable-auto-update'
-        ]
-    }
-});
+async function startBot() {
+    const { state, saveCreds } = await useMultiFileAuthState('auth_baileys');
+    const { version } = await fetchLatestBaileysVersion();
 
-client.on('qr', (qr) => {
-    console.log('ESCANEA ESTE QR:');
-    qrcode.generate(qr, { small: true });
-});
+    const sock = makeWASocket({
+        version,
+        auth: state,
+        logger: pino({ level: 'silent' }),
+        printQRInTerminal: false,
+        browser: ['Bot Render', 'Chrome', '1.0.0'],
+        syncFullHistory: false,
+        markOnlineOnConnect: false
+    });
 
-client.on('ready', () => {
-    console.log('¡Ya está conectado el bot en la nube!');
-});
+    sock.ev.on('creds.update', saveCreds);
 
-client.on('disconnected', (reason) => {
-    console.log('Se desconectó:', reason);
-});
+    sock.ev.on('connection.update', (update) => {
+        const { connection, lastDisconnect, qr } = update;
+        if (qr) {
+            console.log('ESCANEA ESTE QR:');
+            qrcode.generate(qr, { small: true });
+        }
+        if (connection === 'open') {
+            console.log('¡Ya está conectado el bot en la nube!');
+        }
+        if (connection === 'close') {
+            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+            console.log('Se desconectó, reconectando:', shouldReconnect);
+            if (shouldReconnect) startBot();
+            else console.log('Te deslogueaste, escanea QR de nuevo');
+        }
+    });
 
-client.on('message', async (msg) => {
-    console.log('LLEGÓ MENSAJE:', msg.body, 'DE:', msg.from);
-    try {
-        const texto = (msg.body || '').toLowerCase().trim();
+    sock.ev.on('messages.upsert', async ({ messages }) => {
+        const msg = messages[0];
+        if (!msg.message || msg.key.fromMe) return;
+
+        const texto = (msg.message.conversation || msg.message.extendedTextMessage?.text || '').toLowerCase().trim();
+        const from = msg.key.remoteJid;
+
+        console.log('LLEGÓ MENSAJE:', texto, 'DE:', from);
+
         if (texto === 'hola') {
-            await msg.reply('Hola wey, soy tu bot, ya jalo 🤖 ¿en qué te ayudo?');
+            await sock.sendMessage(from, { text: 'Hola wey, soy tu bot, ya jalo 🤖 ¿en qué te ayudo?' });
         }
         if (texto === 'ping') {
-            await msg.reply('pong 🏓');
+            await sock.sendMessage(from, { text: 'pong 🏓' });
         }
-    } catch (e) {
-        console.log('Error en mensaje:', e.message);
-    }
-});
+    });
+}
 
-client.initialize();
+startBot();
