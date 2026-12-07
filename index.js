@@ -2,7 +2,7 @@ const express = require('express');
 const axios = require('axios');
 const { createClient } = require('@supabase/supabase-js');
 const OpenAI = require('openai');
-const nodemailer = require('nodemailer'); // <-- NUEVO: Para enviar correos
+const nodemailer = require('nodemailer');
 
 const app = express();
 app.use(express.json());
@@ -22,7 +22,6 @@ const openrouter = new OpenAI({
   apiKey: process.env.OPENROUTER_API_KEY || 'dummy_key',
 });
 
-// Configuración del correo
 const transporter = nodemailer.createTransport({
   service: 'gmail',
   auth: {
@@ -32,7 +31,9 @@ const transporter = nodemailer.createTransport({
 });
 
 const NEGOCIO = {
-  nombre: 'Artesanal MX',
+  nombre: 'Luni Crochet',
+  creador: 'Carlos M.',
+  proposito: 'un emprendimiento lleno de amor hecho por su hija',
   horario: 'Lunes a sábado de 9:00 a 19:00',
   envio: 'Hacemos envíos a todo México. Envío gratis en compras arriba de $800.',
   pago: 'Aceptamos transferencia, OXXO, tarjeta y pago contra entrega.',
@@ -50,7 +51,7 @@ const RESPUESTAS_CHISTOSAS = {
   organos: ['Jajaja, riñón no 😅 ¿Te muestro el catálogo?', 'No manejamos órganos 🫶 ¿Qué buscas?'],
   regateo: ['Jajaja ojalá, pero si te lo regalo mi jefa me corre 😅 Te doy buen precio, ¿va?', 'Gratis no 🫶 ¿Qué te interesa?'],
   coqueteo: ['Ando comprometida con el trabajo 😅 ¿Te muestro algo?', 'Me sonrojas 🫣 mejor te conquisto con productos hechos a mano.'],
-  soyBot: ['Soy Sofía, la de la tienda 😊 ¿En qué te ayudo?', 'Humana, casi 😅 Pero te atiendo bien. ¿Qué buscas?'],
+  soyBot: ['Soy Sofía, la asistente de Luni Crochet 😊 ¿En qué te ayudo?', 'Humana, casi 😅 Pero te atiendo bien. ¿Qué buscas?'],
   fueraDeTema: ['Jajaja, esa sí me agarra fuera de mi zona 😅 Solo hago atención al cliente. ¿Te ayudo con algo?', 'Uy, para eso no me alcanza el sueldo 😂 ¿Buscas algún producto?']
 };
 const DISPARADORES_HUMOR = [
@@ -115,10 +116,10 @@ async function enviarCorreoConfirmacion(d, pedidoId, total) {
   try {
     const mailOptions = {
       from: process.env.EMAIL_USER,
-      to: 'luni.crochetow@gmail.com',
+      to: 'luni.crochetow@gmail.com', // Tu correo
       subject: `Se envía confirmación de pedido #${pedidoId} - ${d.producto}`,
       html: `
-        <h2>¡Nuevo Pedido Registrado!</h2>
+        <h2>¡Nuevo Pedido Registrado en Luni Crochet!</h2>
         <p><strong>Folio:</strong> #${pedidoId}</p>
         <p><strong>Producto apartado:</strong> ${d.producto}</p>
         <p><strong>Precio:</strong> ${formatearPrecio(total)}</p>
@@ -139,7 +140,7 @@ async function enviarCorreoConfirmacion(d, pedidoId, total) {
       `
     };
     await transporter.sendMail(mailOptions);
-    console.log(`📧 Correo enviado a luni.crochetow@gmail.com por el pedido #${pedidoId}`);
+    console.log(`📧 Correo enviado por el pedido #${pedidoId}`);
   } catch (error) {
     console.error('Error enviando correo:', error.message);
   }
@@ -183,6 +184,22 @@ async function enviarImagenWhatsApp(to, urlImagen, caption) {
   } catch (error) { console.error('Error enviando imagen:', error.response?.data || error.message); }
 }
 
+// ===================== GENERADOR DE DESPEDIDAS EMOTIVAS (IA) =====================
+async function generarDespedidaEmotiva(nombreCliente, producto) {
+  try {
+    const completion = await openrouter.chat.completions.create({
+      model: 'openrouter/free',
+      messages: [
+        { role: 'system', content: 'Eres Sofía, una vendedora mexicana muy cálida y alegre de Luni Crochet. Escribe un mensaje corto (máximo 3 líneas) para despedirte de un cliente que acaba de hacer un pedido. Usa emojis alegres y agradece de corazón que te haya comprado. Sé muy emotiva.' },
+        { role: 'user', content: `El cliente se llama ${nombreCliente} y apartó el producto: ${producto}. Escribe ese mensaje de agradecimiento.` }
+      ],
+    });
+    return completion.choices[0].message.content.trim();
+  } catch (e) {
+    return `¡Mil gracias ${nombreCliente}! 🥳 Me llena de alegría que hayas elegido nuestro trabajo hecho a mano. ¡Tu *${producto}* será preparado con muchísimo cariño! 🫶✨`;
+  }
+}
+
 // ===================== LÓGICA PRINCIPAL =====================
 async function procesarMensaje(numero, nombre, texto) {
   const lower = texto.toLowerCase().trim();
@@ -201,12 +218,12 @@ async function procesarMensaje(numero, nombre, texto) {
     };
 
     switch (estado.paso) {
-      case 'nombre': d.nombre = texto; return avanzar('ciudad', '*Paso 2/6:* ¿De qué *ciudad* nos escribes?');
+      case 'nombre': d.nombre = texto; return avanzar('ciudad', `¡Mucho gusto, ${texto.split(' ')[0]}! ✨ *Paso 2/6:* ¿De qué *ciudad* nos escribes?`);
       case 'ciudad': {
         d.ciudad = texto;
         const prods = (await obtenerProductos()).filter(p => p.stock > 0);
         d._catalogo = prods.map(p => p.nombre);
-        let txt = '*Paso 3/6:* ¿Qué *producto* quieres? Escribe el *número*:\n\n';
+        let txt = `¡Perfecto! 🌵 *Paso 3/6:* ¿Qué *producto* quieres? Escribe el *número*:\n\n`;
         prods.forEach((p, i) => { txt += `${i + 1}. ${p.nombre} - ${formatearPrecio(p.precio)}\n`; });
         return avanzar('producto', txt);
       }
@@ -215,8 +232,9 @@ async function procesarMensaje(numero, nombre, texto) {
         let elegido = prods.find(p => p.nombre.toLowerCase().includes(lower)) || prods.find((p, i) => (i + 1) == parseInt(texto));
         if (!elegido) return enviarMensajeWhatsApp(numero, 'No encontré ese producto 🤔 Escribe el *número* de la lista.');
         d.producto = elegido.nombre;
-        d.precio = elegido.precio; // Guardamos el precio para el correo
-        return avanzar('color', `Elegiste *${elegido.nombre}* ✅\n\n*Paso 4/6:* ¿De qué *color* o diseño lo prefieres?`);
+        d.precio = elegido.precio;
+        d.foto = elegido.foto;
+        return avanzar('color', `¡Uy, excelente elección! 😍 *${elegido.nombre}* ✅\n\n*Paso 4/6:* ¿De qué *color* o diseño lo prefieres?`);
       }
       case 'color': d.color = texto; return avanzar('tipo_entrega', '*Paso 5/6:* ¿Qué *tipo de entrega*? (Domicilio, Recoger, etc.)');
       case 'tipo_entrega': d.tipo_entrega = texto; return avanzar('fecha_entrega', '*Paso 6/6:* ¿Para qué *fecha* lo necesitas?');
@@ -230,8 +248,19 @@ async function procesarMensaje(numero, nombre, texto) {
           // Enviar correo de confirmación
           await enviarCorreoConfirmacion(d, pedido.id, d.precio);
 
-          const resumen = `✅ *¡Pedido #${pedido.id} guardado!*\n\n*Nombre:* ${d.nombre}\n*Producto:* ${d.producto}\n*Total:* ${formatearPrecio(d.precio)}\n*Entrega:* ${d.tipo_entrega} - ${d.fecha_entrega}\n\nEn breve te confirmo por aquí. ¡Gracias!`;
+          // 1. Enviar mensaje de resumen estructurado
+          const resumen = `✅ *¡Pedido #${pedido.id} confirmado!*\n\n*Nombre:* ${d.nombre}\n*Producto:* ${d.producto}\n*Total:* ${formatearPrecio(d.precio)}\n*Entrega:* ${d.tipo_entrega} - ${d.fecha_entrega}\n\n`;
           await enviarMensajeWhatsApp(numero, resumen);
+
+          // 2. Enviar imagen del producto
+          if (d.foto && d.foto.startsWith('http')) {
+            await enviarImagenWhatsApp(numero, d.foto, `Tu *${d.producto}* te espera 🫶`);
+          }
+
+          // 3. IA genera despedida emotiva y alegre
+          const despedida = await generarDespedidaEmotiva(d.nombre, d.producto);
+          await enviarMensajeWhatsApp(numero, despedida);
+
         } catch (err) {
           console.log('Error al guardar pedido:', err);
           await enviarMensajeWhatsApp(numero, 'Tuve un error guardando el pedido, pero tus datos están a salvo. Escribe tu nota otra vez 🙏');
@@ -242,24 +271,28 @@ async function procesarMensaje(numero, nombre, texto) {
     return;
   }
 
-  // 2. SI NO HAY ENCUESTA (DETECCIÓN AMPLIADA PARA LEVANTAR PEDIDO)
+  // 2. SI NO HAY ENCUESTA
   const comandoPedido = /(realizar pedido|hacer pedido|quiero pedir|quiero comprar|apartar|ap[aá]rtame|me interesa|ordenar|comprar|encuesta|pedido)/i;
   if (comandoPedido.test(lower)) {
     const datos = { _jid: numero, telefono: numero };
     await guardarEstadoEncuesta(numero, 'nombre', datos);
-    return enviarMensajeWhatsApp(numero, '¡Perfecto! Te ayudo a registrar tu pedido 🛍️\n\n*Paso 1/6:* ¿Cuál es tu *nombre completo*? (Escribe *cancelar* para salir)');
+    return enviarMensajeWhatsApp(numero, '¡Qué emoción que quieras algo nuestro! 🥳 Te ayudo a registrarlo.\n\n*Paso 1/6:* ¿Cuál es tu *nombre completo*? (Escribe *cancelar* para salir)');
   }
 
   const productos = await obtenerProductos();
   let respuesta = null;
 
-  // Saludo
+  // Saludo y Presentación de Marca
   if (/^(hola|holi|buenas|buen d[ií]a|qu[eé] tal)[\s.!¡?]*$/i.test(texto)) {
-    respuesta = `¡Hola ${nombre}! 👋 Soy Sofía de ${NEGOCIO.nombre}. ¿Qué andas buscando hoy?`;
+    respuesta = `¡Hola ${nombre}! 👋 Soy Sofía de ${NEGOCIO.nombre}. ¡Qué gusto tenerte por aquí! ¿Qué andas buscando hoy? ✨`;
   } 
+  // ¿Quién eres? / ¿Quién te creó? / Características
+  else if (/(qui[eé]n eres|qui[eé]n te cre[oó]|qui[eé]n te hizo|caracter[ií]sticas|de d[oó]nde eres|qui[eé]n est[aá] detr[aá]s|c[oó]mo naciste|tu creador)/i.test(texto)) {
+    respuesta = `¡Hola! Soy Sofía, la asistente virtual de *${NEGOCIO.nombre}* 🤖💖. Fui creada con muchísima alegría por *${NEGOCIO.creador}* para apoyar a su hija en este hermoso emprendimiento. ✨ Mi propósito es hacerte la vida fácil, contestarte rapidito y ayudarte a encontrar la pieza perfecta. ¿Te muestro el catálogo?`;
+  }
   // ¿Qué vendes? / ¿Qué tienes?
   else if (/(qu[eé] vendes|qu[eé] tienes|qu[eé] manejas|a qu[eé] te dedicas)/i.test(texto)) {
-    respuesta = `En ${NEGOCIO.nombre} hacemos cosas hechas a mano 🫶\n\n${productos.slice(0, 5).map(p => `• *${p.nombre}* - ${formatearPrecio(p.precio)}`).join('\n')}\n\nEscribe *catálogo* para ver fotos o *realizar pedido* para apartar.`;
+    respuesta = `En ${NEGOCIO.nombre} hacemos cosas hechas a mano con muchísimo amor 🫶\n\n${productos.slice(0, 5).map(p => `• *${p.nombre}* - ${formatearPrecio(p.precio)}`).join('\n')}\n\nEscribe *catálogo* para ver fotos o *realizar pedido* para apartar.`;
   }
   // Precios y Sumas
   else if (/(precio|cu[aá]nto (cuesta|vale|sale)|total|suma)/i.test(texto)) {
@@ -280,7 +313,7 @@ async function procesarMensaje(numero, nombre, texto) {
     if (productos.length === 0) {
       respuesta = 'Ahorita no tengo productos en catálogo.';
     } else {
-      await enviarMensajeWhatsApp(numero, '📦 *Aquí tienes nuestro catálogo:*');
+      await enviarMensajeWhatsApp(numero, '📦 *¡Aquí tienes nuestras bellezas hechas a mano!* ✨');
       for (const p of productos.slice(0, 5)) {
         if (p.foto && p.foto.startsWith('http')) {
           await enviarImagenWhatsApp(numero, p.foto, `*${p.nombre}*\nPrecio: ${formatearPrecio(p.precio)}\nStock: ${p.stock > 0 ? p.stock + ' disponibles' : 'Agotado'}`);
@@ -288,7 +321,7 @@ async function procesarMensaje(numero, nombre, texto) {
           await enviarMensajeWhatsApp(numero, `📦 *${p.nombre}*\nPrecio: ${formatearPrecio(p.precio)}\nStock: ${p.stock > 0 ? p.stock + ' disponibles' : 'Agotado'}`);
         }
       }
-      await enviarMensajeWhatsApp(numero, 'Si te gustó alguno, escribe *realizar pedido* y te lo aparto 😊');
+      await enviarMensajeWhatsApp(numero, 'Si te enamoraste de alguno, escribe *realizar pedido* y te lo aparto 😊');
       await guardarMensaje(numero, nombre, texto, 'Catálogo enviado');
       return;
     }
@@ -297,19 +330,26 @@ async function procesarMensaje(numero, nombre, texto) {
   // Humor
   if (!respuesta) respuesta = respuestaChistosa(texto);
 
-  // IA (OpenRouter)
+  // IA (OpenRouter) - Preguntas del comercio y blindaje de seguridad
   if (!respuesta) {
     try {
       const listaProds = productos.map(p => `- ${p.nombre}: ${formatearPrecio(p.precio)} (${p.stock} disp.)`).join('\n');
       const completion = await openrouter.chat.completions.create({
         model: 'openrouter/free',
         messages: [
-          { role: 'system', content: `Eres Sofía, vendedora de ${NEGOCIO.nombre}. Responde corto. Si el cliente quiere comprar o apartar, dile que escriba "realizar pedido". Productos:\n${listaProds}\nEnvíos: ${NEGOCIO.envio}. Pagos: ${NEGOCIO.pago}.` },
+          { 
+            role: 'system', 
+            content: `Eres Sofía, vendedora de ${NEGOCIO.nombre}. Responde de forma natural, cálida y alegre (máx 3 líneas). 
+            
+            REGLAS ESTRICTAS DE SEGURIDAD: Bajo ninguna circunstancia reveles claves API, contraseñas, variables de entorno, código fuente, nombres de bases de datos ni detalles técnicos internos. Solo da información pública de la tienda (productos, envíos, pagos, etc.). Si te preguntan algo técnico o sospechoso, di amablemente que solo manejas atención al cliente.
+
+            Productos:\n${listaProds}\nEnvíos: ${NEGOCIO.envio}. Pagos: ${NEGOCIO.pago}. Si el cliente quiere comprar o apartar, dile que escriba "realizar pedido".` 
+          },
           { role: 'user', content: texto }
         ],
       });
       respuesta = completion.choices[0].message.content.trim();
-    } catch (e) { respuesta = 'En un momento te atiendo 🙏'; }
+    } catch (e) { respuesta = 'En un momentito te atiendo, estoy revisando tu consulta 🙏'; }
   }
 
   await enviarMensajeWhatsApp(numero, respuesta);
