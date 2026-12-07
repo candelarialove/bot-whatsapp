@@ -20,7 +20,8 @@ const TZ = 'America/Mexico_City';
 const REMINDER_AFTER_MIN = 30;      // recordatorio si dejó el pedido a medias
 const SURVEY_EXPIRE_HOURS = 24;     // la encuesta se descarta tras 24 h sin actividad
 const HISTORY_MESSAGES = 8;         // intercambios que recuerda la IA
-const RETRY_DELAYS_MS = [60 * 1000, 3 * 60 * 1000]; // si Gemini no responde: reintenta a 1 y 3 min
+const RETRY_DELAYS_MS = [20 * 1000, 60 * 1000, 3 * 60 * 1000]; // si Gemini no responde: reintenta a 20 s, 1 min y 3 min
+const GEMINI_TIMEOUT_MS = 20000;   // si Gemini tarda más que esto, se corta y se reintenta
 
 const supabase = createClient(process.env.SUPABASE_URL, supabaseKey, {
   auth: { persistSession: false, autoRefreshToken: false },
@@ -28,9 +29,22 @@ const supabase = createClient(process.env.SUPABASE_URL, supabaseKey, {
 });
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
+// Autodiagnóstico al arrancar: dice qué tipo de clave se cargó (solo el prefijo, nunca la clave) y si cada tabla responde
+async function verificarSupabase() {
+  const tipo = supabaseKey.startsWith('sb_secret_') ? 'sb_secret (correcta)'
+    : supabaseKey.startsWith('sb_publishable_') ? 'sb_publishable (INCORRECTA: no sirve para el bot)'
+    : supabaseKey.startsWith('eyJ') ? 'JWT legacy (debe ser la service_role, no la anon)'
+    : 'formato desconocido';
+  console.log(`🔑 Clave Supabase: ${tipo} | variable: ${process.env.SUPABASE_SERVICE_ROLE_KEY ? 'SUPABASE_SERVICE_ROLE_KEY' : 'SUPABASE_KEY'}`);
+  for (const tabla of ['productos', 'mensajes', 'clientes', 'pedidos', 'encuestas']) {
+    const { error } = await supabase.from(tabla).select('*').limit(1);
+    console.log(error ? `❌ Tabla ${tabla}: ${error.message}` : `✅ Tabla ${tabla}: OK`);
+  }
+}
+
 function limpiarNumero(jid = '') { return jid.replace(/@(s\.whatsapp\.net|lid)$/, ''); }
 function esperar(ms) { return new Promise(r => setTimeout(r, ms)); }
-function esErrorTemporal(err) { const m = String(err?.message || ''); return m.includes('503') || m.includes('429') || m.includes('500'); }
+function esErrorTemporal(err) { const m = String(err?.message || ''); return m.includes('503') || m.includes('429') || m.includes('500') || /timeout|timed out|aborted|fetch failed/i.test(m); }
 
 // ===================== PRODUCTOS (cache 1 min) =====================
 let cacheProductos = null;
@@ -232,13 +246,15 @@ REGLAS:
 
 async function responderConIA(numero, texto, productos) {
   const history = await obtenerHistorial(numero);
-  const model = genAI.getGenerativeModel({ model: MODEL_NAME, systemInstruction: instruccionSistema(productos) });
-  const delays = [1500, 3000, 6000];
+  const model = genAI.getGenerativeModel({ model: MODEL_NAME, systemInstruction: instruccionSistema(productos) }, { timeout: GEMINI_TIMEOUT_MS });
+  const delays = [1000, 2500];
   let ultimoError;
   for (let i = 0; i <= delays.length; i++) {
     try {
+      const t0 = Date.now();
       const chat = model.startChat({ history });
       const result = await chat.sendMessage(texto);
+      console.log(`⏱ Gemini respondió en ${Date.now() - t0} ms (intento ${i + 1})`);
       return result.response.text()?.trim() || '';
     } catch (err) {
       ultimoError = err;
@@ -254,7 +270,7 @@ async function responderConIA(numero, texto, productos) {
 async function enviarHumano(sock, jid, text) {
   try {
     await sock.sendPresenceUpdate('composing', jid);
-    await esperar(Math.min(2500, 500 + text.length * 12));
+    await esperar(Math.min(1500, 300 + text.length * 8));
     await sock.sendMessage(jid, { text });
   } finally {
     try { await sock.sendPresenceUpdate('paused', jid); } catch (_) {}
@@ -297,6 +313,11 @@ app.get('/datos', async (req, res) => {
 app.get('/productos', async (req, res) => { res.json(await obtenerProductos()); });
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Servidor web activo en puerto ' + PORT));
+
+// Render (plan gratis) duerme el servicio tras ~15 min sin visitas y tarda en despertar: este ping lo mantiene despierto
+if (process.env.RENDER_EXTERNAL_URL) {
+  setInterval(() => { fetch(process.env.RENDER_EXTERNAL_URL).catch(() => {}); }, 10 * 60 * 1000);
+}
 
 // ===================== WHATSAPP =====================
 const mensajesProcesados = new Set();
@@ -414,7 +435,8 @@ async function procesarMensaje(sock, msg) {
     return;
   }
 
-  if (['/productos', '/catalogo', 'catalogo', 'catálogo'].includes(lower)) {
+  const pideFotos = /(im[aá]genes|im[aá]gen|fotos?|fotograf)/i.test(texto);
+  if (pideFotos || ['/productos', '/catalogo', 'catalogo', 'catálogo'].includes(lower)) {
     const productos = await obtenerProductos();
     if (productos.length === 0) { await sock.sendMessage(jid, { text: 'Aún no tengo productos en catálogo.' }); return; }
     await enviarCatalogoConFotos(sock, jid, productos);
@@ -508,4 +530,5 @@ async function start() {
   } catch (err) { isStarting = false; console.log('Error en start():', err.message); scheduleReconnect(5000); }
 }
 
+verificarSupabase().catch(e => console.log('Error en diagnóstico:', e.message));
 start();
