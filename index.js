@@ -32,14 +32,12 @@ const NEGOCIO = {
 };
 
 // ===================== UTILIDADES =====================
-function limpiarNumero(jid) { return (jid || '').replace(/@(s\.whatsapp\.net|lid)$/, ''); }
-function esperar(ms) { return new Promise(r => setTimeout(r, ms)); }
 function formatearPrecio(n) { return '$' + (Number(n) || 0).toLocaleString('es-MX'); }
 function elegirAlAzar(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
 // ===================== HUMOR Y RESPUESTAS =====================
 const RESPUESTAS_CHISTOSAS = {
-  organos: ['Jajaja, riñón no 😅 ¿Te muestro el catálogo?', 'No manejamos órganos 🫶 ¿Qué buscas?', 'Ese no lo tengo en stock 😂 Dime qué sí necesitas.'],
+  organos: ['Jajaja, riñón no 😅 ¿Te muestro el catálogo?', 'No manejamos órganos 🫶 ¿Qué buscas?'],
   regateo: ['Jajaja ojalá, pero si te lo regalo mi jefa me corre 😅 Te doy buen precio, ¿va?', 'Gratis no 🫶 ¿Qué te interesa?'],
   coqueteo: ['Ando comprometida con el trabajo 😅 ¿Te muestro algo?', 'Me sonrojas 🫣 mejor te conquisto con productos hechos a mano.'],
   soyBot: ['Soy Sofía, la de la tienda 😊 ¿En qué te ayudo?', 'Humana, casi 😅 Pero te atiendo bien. ¿Qué buscas?'],
@@ -115,11 +113,22 @@ app.post('/webhook', async (req, res) => {
   } catch (e) { console.error('Webhook Error:', e); }
 });
 
-// ===================== ENVÍO WHATSAPP =====================
+// ===================== ENVÍO WHATSAPP (TEXTO E IMAGEN) =====================
 async function enviarMensajeWhatsApp(to, texto) {
   try {
     await axios.post(GRAPH_API_URL, { messaging_product: 'whatsapp', to, type: 'text', text: { body: texto } }, { headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
-  } catch (error) { console.error('Error enviando:', error.response?.data || error.message); }
+  } catch (error) { console.error('Error enviando texto:', error.response?.data || error.message); }
+}
+
+async function enviarImagenWhatsApp(to, urlImagen, caption) {
+  try {
+    await axios.post(GRAPH_API_URL, { 
+      messaging_product: 'whatsapp', 
+      to, 
+      type: 'image', 
+      image: { link: urlImagen, caption: caption } 
+    }, { headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
+  } catch (error) { console.error('Error enviando imagen:', error.response?.data || error.message); }
 }
 
 // ===================== LÓGICA PRINCIPAL =====================
@@ -189,6 +198,10 @@ async function procesarMensaje(numero, nombre, texto) {
   if (/^(hola|holi|buenas|buen d[ií]a|qu[eé] tal)[\s.!¡?]*$/i.test(texto)) {
     respuesta = `¡Hola ${nombre}! 👋 Soy Sofía de ${NEGOCIO.nombre}. ¿Qué andas buscando hoy?`;
   } 
+  // ¿Qué vendes? / ¿Qué tienes? (NUEVO)
+  else if (/(qu[eé] vendes|qu[eé] tienes|qu[eé] manejas|a qu[eé] te dedicas)/i.test(texto)) {
+    respuesta = `En ${NEGOCIO.nombre} hacemos cosas hechas a mano 🫶\n\n${productos.slice(0, 5).map(p => `• *${p.nombre}* - ${formatearPrecio(p.precio)}`).join('\n')}\n\nEscribe *catálogo* para ver fotos o *realizar pedido* para apartar.`;
+  }
   // Precios y Sumas
   else if (/(precio|cu[aá]nto (cuesta|vale|sale)|total|suma)/i.test(texto)) {
     const items = extraerItemsDelTexto(texto, productos);
@@ -203,9 +216,24 @@ async function procesarMensaje(numero, nombre, texto) {
       respuesta = `Precios:\n${productos.slice(0, 5).map(p => `• ${p.nombre}: ${formatearPrecio(p.precio)}`).join('\n')}`;
     }
   }
-  // Catálogo
-  else if (/(catalogo|catálogo|fotos|imagenes)/i.test(texto)) {
-    respuesta = `📦 *Catálogo:*\n\n${productos.map((p, i) => `${i + 1}. *${p.nombre}* - ${formatearPrecio(p.precio)} (${p.stock > 0 ? p.stock + ' disp.' : 'Agotado'})`).join('\n')}\n\nEscribe *realizar pedido* para apartar.`;
+  // Catálogo con Fotos (NUEVO)
+  else if (/(catalogo|catálogo|fotos|imagenes|im[aá]genes)/i.test(texto)) {
+    if (productos.length === 0) {
+      respuesta = 'Ahorita no tengo productos en catálogo.';
+    } else {
+      await enviarMensajeWhatsApp(numero, '📦 *Aquí tienes nuestro catálogo:*');
+      // Enviar hasta 5 productos con foto
+      for (const p of productos.slice(0, 5)) {
+        if (p.foto && p.foto.startsWith('http')) {
+          await enviarImagenWhatsApp(numero, p.foto, `*${p.nombre}*\nPrecio: ${formatearPrecio(p.precio)}\nStock: ${p.stock > 0 ? p.stock + ' disponibles' : 'Agotado'}`);
+        } else {
+          await enviarMensajeWhatsApp(numero, `📦 *${p.nombre}*\nPrecio: ${formatearPrecio(p.precio)}\nStock: ${p.stock > 0 ? p.stock + ' disponibles' : 'Agotado'}`);
+        }
+      }
+      await enviarMensajeWhatsApp(numero, 'Si te gustó alguno, escribe *realizar pedido* y te lo aparto 😊');
+      await guardarMensaje(numero, nombre, texto, 'Catálogo enviado');
+      return; // Importante: salir aquí para no enviar otro mensaje
+    }
   }
   // Humor
   if (!respuesta) respuesta = respuestaChistosa(texto);
