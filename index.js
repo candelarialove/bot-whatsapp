@@ -2,6 +2,7 @@ const express = require('express');
 const axios = require('axios');
 const { createClient } = require('@supabase/supabase-js');
 const OpenAI = require('openai');
+const nodemailer = require('nodemailer'); // <-- NUEVO: Para enviar correos
 
 const app = express();
 app.use(express.json());
@@ -19,6 +20,15 @@ const supabase = createClient(process.env.SUPABASE_URL, supabaseKey);
 const openrouter = new OpenAI({
   baseURL: 'https://openrouter.ai/api/v1',
   apiKey: process.env.OPENROUTER_API_KEY || 'dummy_key',
+});
+
+// Configuración del correo
+const transporter = nodemailer.createTransport({
+  service: 'gmail',
+  auth: {
+    user: process.env.EMAIL_USER,
+    pass: process.env.EMAIL_PASS,
+  },
 });
 
 const NEGOCIO = {
@@ -87,10 +97,52 @@ async function borrarEncuesta(numero) { await supabase.from('encuestas').delete(
 
 async function guardarClienteYPedido(d) {
   await supabase.from('clientes').upsert({ telefono: d.telefono, nombre: d.nombre, ciudad: d.ciudad }, { onConflict: 'telefono' });
-  const { data: pedido, error } = await supabase.from('pedidos').insert({ telefono: d.telefono, producto: d.producto, color: d.color, tipo_entrega: d.tipo_entrega, fecha_entrega: d.fecha_entrega, mensaje: d.mensaje }).select('id').single();
+  const { data: pedido, error } = await supabase.from('pedidos').insert({ 
+    telefono: d.telefono, 
+    producto: d.producto, 
+    color: d.color, 
+    tipo_entrega: d.tipo_entrega, 
+    fecha_entrega: d.fecha_entrega, 
+    mensaje: d.mensaje 
+  }).select('id').single();
   if (error) throw error;
   await supabase.rpc('descontar_stock', { nombre_producto: d.producto.trim() });
   return pedido;
+}
+
+// ===================== ENVÍO DE CORREO =====================
+async function enviarCorreoConfirmacion(d, pedidoId, total) {
+  try {
+    const mailOptions = {
+      from: process.env.EMAIL_USER,
+      to: 'luni.crochetow@gmail.com',
+      subject: `Se envía confirmación de pedido #${pedidoId} - ${d.producto}`,
+      html: `
+        <h2>¡Nuevo Pedido Registrado!</h2>
+        <p><strong>Folio:</strong> #${pedidoId}</p>
+        <p><strong>Producto apartado:</strong> ${d.producto}</p>
+        <p><strong>Precio:</strong> ${formatearPrecio(total)}</p>
+        <hr>
+        <h3>Datos del Comprador:</h3>
+        <ul>
+          <li><strong>Nombre:</strong> ${d.nombre}</li>
+          <li><strong>Teléfono:</strong> ${d.telefono}</li>
+          <li><strong>Ciudad:</strong> ${d.ciudad}</li>
+        </ul>
+        <hr>
+        <h3>Detalles de Entrega:</h3>
+        <ul>
+          <li><strong>Tipo de entrega:</strong> ${d.tipo_entrega}</li>
+          <li><strong>Fecha solicitada:</strong> ${d.fecha_entrega}</li>
+          <li><strong>Nota adicional:</strong> ${d.mensaje || 'Sin nota'}</li>
+        </ul>
+      `
+    };
+    await transporter.sendMail(mailOptions);
+    console.log(`📧 Correo enviado a luni.crochetow@gmail.com por el pedido #${pedidoId}`);
+  } catch (error) {
+    console.error('Error enviando correo:', error.message);
+  }
 }
 
 // ===================== WEBHOOK (META) =====================
@@ -113,7 +165,7 @@ app.post('/webhook', async (req, res) => {
   } catch (e) { console.error('Webhook Error:', e); }
 });
 
-// ===================== ENVÍO WHATSAPP (TEXTO E IMAGEN) =====================
+// ===================== ENVÍO WHATSAPP =====================
 async function enviarMensajeWhatsApp(to, texto) {
   try {
     await axios.post(GRAPH_API_URL, { messaging_product: 'whatsapp', to, type: 'text', text: { body: texto } }, { headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
@@ -163,19 +215,25 @@ async function procesarMensaje(numero, nombre, texto) {
         let elegido = prods.find(p => p.nombre.toLowerCase().includes(lower)) || prods.find((p, i) => (i + 1) == parseInt(texto));
         if (!elegido) return enviarMensajeWhatsApp(numero, 'No encontré ese producto 🤔 Escribe el *número* de la lista.');
         d.producto = elegido.nombre;
+        d.precio = elegido.precio; // Guardamos el precio para el correo
         return avanzar('color', `Elegiste *${elegido.nombre}* ✅\n\n*Paso 4/6:* ¿De qué *color* o diseño lo prefieres?`);
       }
       case 'color': d.color = texto; return avanzar('tipo_entrega', '*Paso 5/6:* ¿Qué *tipo de entrega*? (Domicilio, Recoger, etc.)');
       case 'tipo_entrega': d.tipo_entrega = texto; return avanzar('fecha_entrega', '*Paso 6/6:* ¿Para qué *fecha* lo necesitas?');
-      case 'fecha_entrega': d.fecha_entrega = texto; return avanzar('mensaje', '¡Último detalle! Escribe una *nota adicional* (o *ninguno*):');
+      case 'fecha_entrega': d.fecha_entrega = texto; return avanzar('mensaje', '¡Último detalle! Escribe una *nota adicional* (o escribe *ninguno*):');
       case 'mensaje': {
         d.mensaje = lower === 'ninguno' ? '' : texto;
         try {
           const pedido = await guardarClienteYPedido({ ...d, telefono: numero });
           await borrarEncuesta(numero);
-          const resumen = `✅ *¡Pedido #${pedido.id} guardado!*\n\n*Nombre:* ${d.nombre}\n*Producto:* ${d.producto}\n*Color:* ${d.color}\n*Entrega:* ${d.tipo_entrega}\n*Fecha:* ${d.fecha_entrega}\n*Nota:* ${d.mensaje || 'Sin nota'}\n\nEn breve te confirmo.`;
+          
+          // Enviar correo de confirmación
+          await enviarCorreoConfirmacion(d, pedido.id, d.precio);
+
+          const resumen = `✅ *¡Pedido #${pedido.id} guardado!*\n\n*Nombre:* ${d.nombre}\n*Producto:* ${d.producto}\n*Total:* ${formatearPrecio(d.precio)}\n*Entrega:* ${d.tipo_entrega} - ${d.fecha_entrega}\n\nEn breve te confirmo por aquí. ¡Gracias!`;
           await enviarMensajeWhatsApp(numero, resumen);
         } catch (err) {
+          console.log('Error al guardar pedido:', err);
           await enviarMensajeWhatsApp(numero, 'Tuve un error guardando el pedido, pero tus datos están a salvo. Escribe tu nota otra vez 🙏');
         }
         return;
@@ -184,11 +242,12 @@ async function procesarMensaje(numero, nombre, texto) {
     return;
   }
 
-  // 2. SI NO HAY ENCUESTA
-  if (['/encuesta', 'encuesta', 'pedido', 'realizar pedido'].includes(lower)) {
+  // 2. SI NO HAY ENCUESTA (DETECCIÓN AMPLIADA PARA LEVANTAR PEDIDO)
+  const comandoPedido = /(realizar pedido|hacer pedido|quiero pedir|quiero comprar|apartar|ap[aá]rtame|me interesa|ordenar|comprar|encuesta|pedido)/i;
+  if (comandoPedido.test(lower)) {
     const datos = { _jid: numero, telefono: numero };
     await guardarEstadoEncuesta(numero, 'nombre', datos);
-    return enviarMensajeWhatsApp(numero, '¡Perfecto! Te ayudo a registrar tu pedido 🛍️\n\n*Paso 1/6:* ¿Cuál es tu *nombre completo*?');
+    return enviarMensajeWhatsApp(numero, '¡Perfecto! Te ayudo a registrar tu pedido 🛍️\n\n*Paso 1/6:* ¿Cuál es tu *nombre completo*? (Escribe *cancelar* para salir)');
   }
 
   const productos = await obtenerProductos();
@@ -198,7 +257,7 @@ async function procesarMensaje(numero, nombre, texto) {
   if (/^(hola|holi|buenas|buen d[ií]a|qu[eé] tal)[\s.!¡?]*$/i.test(texto)) {
     respuesta = `¡Hola ${nombre}! 👋 Soy Sofía de ${NEGOCIO.nombre}. ¿Qué andas buscando hoy?`;
   } 
-  // ¿Qué vendes? / ¿Qué tienes? (NUEVO)
+  // ¿Qué vendes? / ¿Qué tienes?
   else if (/(qu[eé] vendes|qu[eé] tienes|qu[eé] manejas|a qu[eé] te dedicas)/i.test(texto)) {
     respuesta = `En ${NEGOCIO.nombre} hacemos cosas hechas a mano 🫶\n\n${productos.slice(0, 5).map(p => `• *${p.nombre}* - ${formatearPrecio(p.precio)}`).join('\n')}\n\nEscribe *catálogo* para ver fotos o *realizar pedido* para apartar.`;
   }
@@ -216,13 +275,12 @@ async function procesarMensaje(numero, nombre, texto) {
       respuesta = `Precios:\n${productos.slice(0, 5).map(p => `• ${p.nombre}: ${formatearPrecio(p.precio)}`).join('\n')}`;
     }
   }
-  // Catálogo con Fotos (NUEVO)
+  // Catálogo con Fotos
   else if (/(catalogo|catálogo|fotos|imagenes|im[aá]genes)/i.test(texto)) {
     if (productos.length === 0) {
       respuesta = 'Ahorita no tengo productos en catálogo.';
     } else {
       await enviarMensajeWhatsApp(numero, '📦 *Aquí tienes nuestro catálogo:*');
-      // Enviar hasta 5 productos con foto
       for (const p of productos.slice(0, 5)) {
         if (p.foto && p.foto.startsWith('http')) {
           await enviarImagenWhatsApp(numero, p.foto, `*${p.nombre}*\nPrecio: ${formatearPrecio(p.precio)}\nStock: ${p.stock > 0 ? p.stock + ' disponibles' : 'Agotado'}`);
@@ -232,9 +290,10 @@ async function procesarMensaje(numero, nombre, texto) {
       }
       await enviarMensajeWhatsApp(numero, 'Si te gustó alguno, escribe *realizar pedido* y te lo aparto 😊');
       await guardarMensaje(numero, nombre, texto, 'Catálogo enviado');
-      return; // Importante: salir aquí para no enviar otro mensaje
+      return;
     }
   }
+  
   // Humor
   if (!respuesta) respuesta = respuestaChistosa(texto);
 
@@ -245,7 +304,7 @@ async function procesarMensaje(numero, nombre, texto) {
       const completion = await openrouter.chat.completions.create({
         model: 'openrouter/free',
         messages: [
-          { role: 'system', content: `Eres Sofía, vendedora de ${NEGOCIO.nombre}. Responde corto. Productos:\n${listaProds}\nEnvíos: ${NEGOCIO.envio}. Pagos: ${NEGOCIO.pago}.` },
+          { role: 'system', content: `Eres Sofía, vendedora de ${NEGOCIO.nombre}. Responde corto. Si el cliente quiere comprar o apartar, dile que escriba "realizar pedido". Productos:\n${listaProds}\nEnvíos: ${NEGOCIO.envio}. Pagos: ${NEGOCIO.pago}.` },
           { role: 'user', content: texto }
         ],
       });
