@@ -33,13 +33,12 @@ const openrouter = new OpenAI({
   apiKey: process.env.OPENROUTER_API_KEY || 'dummy_key',
 });
 
-// Proveedores de IA en orden de prioridad: si el primero falla, se intenta con el siguiente.
+// Proveedores de IA en orden de prioridad
 const GEMINI_MODELO = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const GEMINI_MODELO_RESPALDO = process.env.GEMINI_MODEL_RESPALDO || 'gemini-2.5-flash-lite';
 const gemini = process.env.GEMINI_API_KEY
   ? new OpenAI({ baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/', apiKey: process.env.GEMINI_API_KEY })
   : null;
-// Los modelos 2.5 permiten apagar el "pensamiento" (más rápido); los 3.x solo bajarlo.
 const extraGemini = m => ({ reasoning_effort: /2\.5/.test(m) ? 'none' : 'low' });
 const PROVEEDORES_IA = [
   gemini && { nombre: `gemini:${GEMINI_MODELO}`, cliente: gemini, modelo: GEMINI_MODELO, extra: extraGemini(GEMINI_MODELO), factorTokens: 3 },
@@ -47,19 +46,16 @@ const PROVEEDORES_IA = [
   process.env.OPENROUTER_API_KEY && { nombre: 'openrouter', cliente: openrouter, modelo: IA_MODELO, extra: {}, factorTokens: 1 },
 ].filter(Boolean);
 
-// Reintentos silenciosos (el cliente no recibe ningún aviso de espera).
-// Orden: modelo principal -> modelo de respaldo -> OpenRouter, y se repite la vuelta una vez más.
-// Si un modelo está saturado (503) o tarda, se salta al siguiente en vez de insistir en el mismo.
-// Los errores fijos (clave, modelo inexistente, saldo) descartan ese proveedor. Tope total de tiempo.
+const descartados = new Map();
 const esErrorPasajero = e => !e.status || e.status === 408 || e.status === 429 || e.status >= 500 || e.message === 'Respuesta vacía';
 
 async function completarConIA({ messages, maxTokens = 300, temperature = 0.8, timeout = 8000, presupuestoMs = 25000 }) {
-  const limite = Date.now() + presupuestoMs;
-  const descartados = new Set();
+  const inicio = Date.now();
+  const limite = inicio + presupuestoMs;
   let ultimoError = new Error('No hay ningún proveedor de IA configurado');
   for (let ronda = 1; ronda <= 2; ronda++) {
     for (const p of PROVEEDORES_IA) {
-      if (descartados.has(p.nombre)) continue;
+      if ((descartados.get(p.nombre) || 0) > Date.now()) continue;
       const restante = limite - Date.now();
       if (restante < 1500) throw ultimoError;
       try {
@@ -68,12 +64,18 @@ async function completarConIA({ messages, maxTokens = 300, temperature = 0.8, ti
           { timeout: Math.min(timeout, restante), maxRetries: 0 }
         );
         const r = c.choices?.[0]?.message?.content?.trim();
-        if (r) return r;
+        if (r) {
+          console.log(`✅ IA respondió con ${p.nombre} en ${Date.now() - inicio} ms (vuelta ${ronda}/2)`);
+          return r;
+        }
         throw new Error('Respuesta vacía');
       } catch (e) {
         ultimoError = e;
         console.error(`Error IA (${p.nombre}, vuelta ${ronda}/2):`, e.status || '', e.message, JSON.stringify(e.error || ''));
-        if (!esErrorPasajero(e)) descartados.add(p.nombre);
+        if (!esErrorPasajero(e)) {
+          descartados.set(p.nombre, Date.now() + 10 * 60 * 1000);
+          console.error(`⛔ ${p.nombre} descartado 10 min. Revisa el nombre del modelo o la clave.`);
+        }
       }
     }
     if (ronda < 2) await esperar(300);
@@ -108,8 +110,6 @@ const NEGOCIO = {
 };
 
 // ===================== NOMBRES DEL BOT =====================
-// Cada cliente conoce siempre al mismo nombre (se elige según su número),
-// pero entre clientes se reparten al azar.
 const NOMBRES_BOT = ['Lupita', 'Cami', 'Mili', 'Vale', 'Pau', 'Fer', 'Coco', 'Lola', 'Nati', 'Jime'];
 function nombreBotPara(numero) {
   let h = 0;
@@ -123,7 +123,11 @@ const elegirAlAzar = arr => arr[Math.floor(Math.random() * arr.length)];
 const esperar = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-// Quita acentos, signos (¿ ¡ ? ! etc.) y espacios de más. OJO: la ñ queda como n.
+// Simula que el bot está escribiendo
+const pausaHumana = async () => {
+  await esperar(Math.floor(Math.random() * 800) + 500); // 0.5s a 1.3s
+};
+
 function limpiar(t) {
   return String(t || '')
     .toLowerCase()
@@ -136,8 +140,6 @@ function limpiar(t) {
 const esTextoValido = (t, min = 3, max = 60) => t.length >= min && t.length <= max && /\p{L}{2,}/u.test(t);
 
 // ===================== CORRECTOR DE ORTOGRAFÍA =====================
-// Entiende errores comunes ("bende", "kiero", "presio") sin gastar IA:
-// compara el sonido de cada palabra contra las palabras clave del bot y los nombres de tus productos.
 const VOCAB_BASE = ['hola', 'vende', 'vendes', 'venden', 'tienes', 'productos', 'catalogo', 'fotos', 'imagenes', 'precio', 'precios', 'cuesta', 'cuestan', 'cuanto', 'quiero', 'pedir', 'pedido', 'comprar', 'apartar', 'aparta', 'ordenar', 'realizar', 'envio', 'envios', 'pago', 'pagar', 'tarjeta', 'transferencia', 'horario', 'mayoreo', 'ubicacion', 'direccion', 'garantia', 'devolucion', 'descuento', 'promocion', 'oferta', 'gracias', 'buenas', 'tardes', 'noches', 'buenos', 'dias', 'queja', 'reclamo', 'sugerencia', 'problema', 'personalizado', 'encargo', 'cancelar', 'quien', 'eres', 'llamas', 'manejas'];
 const PALABRAS_CORTAS = { k: 'que', q: 'que', ke: 'que', qe: 'que', xq: 'porque', pq: 'porque', porq: 'porque' };
 
@@ -171,14 +173,14 @@ function corregirOrtografia(lower, productos = []) {
   }).join(' ');
 }
 
-// ===================== PROTECCIONES (firma, duplicados, límite, cola) =====================
+// ===================== PROTECCIONES =====================
 function firmaValida(req) {
   const firma = req.get('x-hub-signature-256') || '';
   const esperado = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(req.rawBody || Buffer.alloc(0)).digest('hex');
   return firma.length === esperado.length && crypto.timingSafeEqual(Buffer.from(firma), Buffer.from(esperado));
 }
 
-const procesados = new Map(); // id de mensaje -> timestamp
+const procesados = new Map(); 
 function yaProcesado(id) {
   if (!id) return false;
   if (procesados.has(id)) return true;
@@ -186,7 +188,7 @@ function yaProcesado(id) {
   return false;
 }
 
-const ventanas = new Map(); // número -> timestamps
+const ventanas = new Map(); 
 function revisarLimite(numero) {
   const ahora = Date.now();
   const v = (ventanas.get(numero) || []).filter(t => ahora - t < 60000);
@@ -196,7 +198,6 @@ function revisarLimite(numero) {
   return v.length === 16 ? 'aviso' : 'ignorar';
 }
 
-// Un mensaje a la vez por cliente (evita que dos mensajes seguidos se pisen)
 const colas = new Map();
 function encolar(numero, fn) {
   const previa = colas.get(numero) || Promise.resolve();
@@ -206,8 +207,7 @@ function encolar(numero, fn) {
   return siguiente;
 }
 
-// Memoria corta de conversación para la IA
-const historiales = new Map(); // número -> { t, msgs }
+const historiales = new Map();
 function obtenerHistorial(numero) {
   const h = historiales.get(numero);
   if (!h || Date.now() - h.t > 2 * 3600 * 1000) return [];
@@ -284,8 +284,6 @@ async function devolverStock(id, cantidad) {
   } catch (e) { console.error('No pude devolver stock:', e.message); }
 }
 
-// Crea el pedido con precio y stock FRESCOS de la base de datos.
-// El stock se aparta con "compare-and-set": si alguien más lo movió, se reintenta.
 async function crearPedido(d) {
   const cantidad = d.cantidad || 1;
 
@@ -309,7 +307,6 @@ async function crearPedido(d) {
 
   let { data: pedido, error } = await supabase.from('pedidos').insert({ ...base, cantidad, total }).select('id').single();
   if (error && (error.code === 'PGRST204' || error.code === '42703' || /column/i.test(error.message || ''))) {
-    // La tabla aún no tiene las columnas cantidad/total: guardamos igual y dejamos la cantidad en la nota
     ({ data: pedido, error } = await supabase.from('pedidos').insert({ ...base, mensaje: `[Cantidad: ${cantidad} | Total: ${total}] ${d.mensaje || ''}`.trim() }).select('id').single());
   }
   if (error) {
@@ -368,7 +365,11 @@ async function enviarMensajeWhatsApp(to, texto) {
 async function enviarImagenWhatsApp(to, urlImagen, caption) {
   try {
     await http.post(GRAPH_API_URL, { messaging_product: 'whatsapp', to, type: 'image', image: { link: urlImagen, caption } });
-  } catch (error) { console.error('Error enviando imagen:', error.response?.data || error.message); }
+  } catch (error) { 
+    console.error('Error enviando imagen:', error.response?.data || error.message); 
+    // Fallback si la imagen falla
+    await enviarMensajeWhatsApp(to, `(No pude cargar la imagen de este producto, pero aquí está el detalle)\n\n${caption}`);
+  }
 }
 
 function marcarLeido(messageId) {
@@ -382,7 +383,7 @@ async function responderConIA(numero, texto, bot, productos) {
 
 ESTILO: Platica como una amiga mexicana simpática que vende cosas bonitas hechas a mano. Cálida, divertida, cero formal, nada de lenguaje de empleada o de carta. Máximo 4 líneas, pocos emojis (1 a 3), sin regañar. El cliente puede escribir con faltas de ortografía o jerga ("ola kiero el osito"): entiéndelo y contesta natural, sin corregirlo. Tu meta es ayudar y, con naturalidad, animar a comprar. Si hay interés real, invítalo a escribir *quiero pedir*.
 
-IDENTIDAD: Eres una asistente virtual y no lo ocultas. Si te lo preguntan, dilo con simpatía.
+IDENTIDAD: Eres una asistente virtual y no lo ocultas. Si te lo preguntan, dilo con simpatía. A ti te creó ${NEGOCIO.creador} para apoyar a su hija en este emprendimiento. NO conoces el nombre de la hija ni de ninguna otra persona del equipo: nunca inventes nombres de personas, solo el tuyo (${bot}) y el de ${NEGOCIO.creador}.
 
 DATOS REALES DE LA TIENDA (no inventes nada fuera de esto):
 Piezas actuales:
@@ -486,23 +487,32 @@ async function flujoPedido(numero, nombrePerfil, texto, lower, estado, bot) {
   if (/^(ayuda|help|no entiendo)$/.test(lower)) return enviarMensajeWhatsApp(numero, `Tranqui, te repito 😄\n\n${pregunta(estado.paso)}\n\n(Escribe *cancelar* si quieres salir)`);
   if (/\b(asesor|humano|persona real)\b/.test(lower)) return enviarMensajeWhatsApp(numero, `Claro, para hablar con el equipo escríbenos a *${NEGOCIO.email_atencion}* 💌 Y si quieres seguir con tu pedido, aquí estoy:\n\n${pregunta(estado.paso)}`);
 
-  // Si en medio del pedido el cliente hace una pregunta, la contestamos y retomamos
+  // Si en medio del pedido el cliente hace una pregunta, la contestamos y retomamos sin duplicar
   if (texto.includes('?') && !['mensaje', 'confirmar'].includes(estado.paso)) {
     let r;
-    try { r = await responderConIA(numero, texto, bot, await obtenerProductos()); }
+    try { 
+      await enviarMensajeWhatsApp(numero, 'Déjame checarte eso rapidito... 🧐');
+      r = await responderConIA(numero, texto, bot, await obtenerProductos()); 
+    }
     catch (e) { r = 'Buena pregunta 😅 Para eso mejor escríbenos a ' + NEGOCIO.email_atencion; }
     await enviarMensajeWhatsApp(numero, r);
+    // Retomamos el pedido (Sin volver a llamar a la IA)
     return enviarMensajeWhatsApp(numero, `Sigamos con tu pedido 👇\n\n${pregunta(estado.paso)}`);
   }
 
   switch (estado.paso) {
     case 'nombre':
-      if (!esTextoValido(texto)) return reintentar('Necesito tu nombre para apuntarte bien 😊');
+      // Evitar números y caracteres raros.
+      if (!/^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s]{3,40}$/.test(texto)) {
+        return reintentar('Porfa, escribe tu *nombre real* (solo letras, sin números ni símbolos) 😊');
+      }
       d.nombre = texto;
       return avanzar('ciudad', `¡Mucho gusto, ${texto.split(' ')[0]}! ✨`);
 
     case 'ciudad': {
-      if (!esTextoValido(texto)) return reintentar('No pude leer bien tu ciudad 🏙️');
+      if (!/^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s]{3,40}$/.test(texto)) {
+        return reintentar('Escribe el nombre de tu *ciudad* (solo letras, porfa) 🏙️');
+      }
       d.ciudad = texto;
       const prods = (await obtenerProductos()).filter(p => p.stock > 0);
       if (prods.length === 0) {
@@ -538,20 +548,27 @@ async function flujoPedido(numero, nombrePerfil, texto, lower, estado, bot) {
       return avanzar('color');
     }
 
-    case 'color':
-      if (!esTextoValido(texto, 2, 40)) return reintentar('Cuéntame el color o diseño que te late 🎨');
+    case 'color': 
+      if (!/^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s,.-]{2,30}$/.test(texto)) {
+        return reintentar('Dime un color o diseño válido (ej. "Rojo", "Azul", "Como en la foto") 🎨');
+      }
       d.color = texto;
       return avanzar('tipo_entrega');
 
     case 'tipo_entrega':
-      if (/\b(domicilio|envio|enviar|casa|paqueteria|mandar|mandamela)\b/.test(lower)) d.tipo_entrega = 'Envío a domicilio';
-      else if (/\b(recoger|recojo|recogerlo|recogerla)\b/.test(lower)) d.tipo_entrega = 'Recoger';
-      else if (esTextoValido(texto, 3, 60)) d.tipo_entrega = texto;
-      else return reintentar('¿Domicilio o recoger? 🚚');
+      if (/\b(domicilio|envio|enviar|casa|paqueteria|mandar|mandamela)\b/.test(lower)) {
+        d.tipo_entrega = 'Envío a domicilio';
+      } else if (/\b(recoger|recojo|recogerlo|recogerla)\b/.test(lower)) {
+        d.tipo_entrega = 'Recoger';
+      } else {
+        return reintentar('Porfa, dime si quieres *Envío a domicilio* o pasar a *Recoger* 🚚');
+      }
       return avanzar('fecha_entrega');
 
     case 'fecha_entrega':
-      if (!esTextoValido(texto, 3, 40)) return reintentar('¿Para qué día la necesitas? 📅');
+      if (!/^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\s,.-]{3,40}$/.test(texto) || /^\d+$/.test(texto)) {
+        return reintentar('¿Para qué día la necesitas? (ej. "Mañana", "15 de diciembre") 📅');
+      }
       d.fecha_entrega = texto;
       return avanzar('mensaje');
 
@@ -604,7 +621,7 @@ async function finalizarPedido(numero, d, bot) {
 // ===================== LÓGICA PRINCIPAL =====================
 const RX = {
   saludo: /^(hola+|ola+|holi+|holis|buenas( tardes| noches| dias)?|buen dia|buenos dias|que tal|saludos|hey+|hello|hi)$/,
-  identidad: /\b(quien eres|como te llamas|cual es tu nombre|quien te creo|quien te hizo|quien esta detras|tu creador)\b/,
+  identidad: /\b(quien eres|como te llamas|cual es tu nombre|quien te (creo|hizo|programo|desarrollo|invento|armo)|quienes te (crearon|hicieron|programaron)|quien esta detras|tu creador|tu creadora)\b/,
   queVendes: /\b(que vendes|que tienes|que manejas|a que te dedicas|que productos|que hay|vende|vendes|venden)\b/,
   queja: /\b(queja|reclamo|reclamar|sugerencia|problema|llego mal|llego roto|mal estado|no ha llegado|no llego|donde esta mi pedido|rastreo|seguimiento|mandar a hacer|personalizad[oa]s?|encargo|pedido especial|a mi gusto|a medida)\b/,
   pedido: /\b(realizar pedido|hacer pedido|hacer un pedido|quiero pedir|quiero comprar|quiero apartar|apartar|apartame|aparta|ordenar|comprar|encuesta|lo quiero|la quiero|los quiero|me lo llevo|me la llevo)\b/,
@@ -639,13 +656,14 @@ function extraerItemsDelTexto(texto, productos) {
 async function procesarMensaje(numero, nombrePerfil, textoOriginal) {
   const texto = String(textoOriginal || '').trim().slice(0, 500);
   if (!texto) return;
-  const lowerExacto = limpiar(texto);               // para el flujo de pedido (nombres, colores, etc.)
+  const lowerExacto = limpiar(texto);               
   const productos = await obtenerProductos();
-  const lower = corregirOrtografia(lowerExacto, productos); // para detectar intenciones aunque haya faltas
+  const lower = corregirOrtografia(lowerExacto, productos); 
   const bot = nombreBotPara(numero);
   const primerNombre = (nombrePerfil || '').split(' ')[0];
 
   const responder = async (respuesta, guardar = true) => {
+    await pausaHumana();
     await enviarMensajeWhatsApp(numero, respuesta);
     agregarHistorial(numero, 'user', texto);
     agregarHistorial(numero, 'assistant', respuesta);
@@ -664,7 +682,7 @@ async function procesarMensaje(numero, nombrePerfil, textoOriginal) {
   }
   if (estado) return flujoPedido(numero, nombrePerfil, texto, lowerExacto, estado, bot);
 
-  // 2. Quejas, seguimiento y pedidos especiales (antes del comando de pedido para no confundirlos)
+  // 2. Quejas, seguimiento y pedidos especiales
   if (RX.queja.test(lower)) {
     return responder(`Ay, cuéntame 🫶 Para ayudarte como mereces, escríbenos todos los detalles (y tu número de pedido si ya tienes uno) a *${NEGOCIO.email_atencion}* y te respondemos lo más pronto posible. ¡Gracias por avisarnos! ✨`);
   }
@@ -672,7 +690,8 @@ async function procesarMensaje(numero, nombrePerfil, textoOriginal) {
   // 3. Empezar un pedido
   if (RX.pedido.test(lower)) {
     await guardarEstadoEncuesta(numero, 'nombre', { telefono: numero });
-    return enviarMensajeWhatsApp(numero, `¡Qué emoción! 🥳 Soy ${bot} y te ayudo a apartarlo en un ratito (son ${PASOS_TOTAL} pasos cortitos).\n\n${preguntaPaso('nombre', {})}\n\n(Escribe *cancelar* si quieres salir)`);
+    await pausaHumana(); 
+    return enviarMensajeWhatsApp(numero, `¡Qué emoción! 🥳 Soy ${bot} y te ayudo a apartarlo en un ratitito (son ${PASOS_TOTAL} pasitos).\n\n${preguntaPaso('nombre', {})}\n\n(Escribe *cancelar* si quieres salir)`);
   }
 
   let respuesta = null;
