@@ -34,24 +34,32 @@ const openrouter = new OpenAI({
 });
 
 // Proveedores de IA en orden de prioridad: si el primero falla, se intenta con el siguiente.
-const GEMINI_MODELO = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+const GEMINI_MODELO = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const GEMINI_MODELO_RESPALDO = process.env.GEMINI_MODEL_RESPALDO || 'gemini-2.5-flash-lite';
 const gemini = process.env.GEMINI_API_KEY
   ? new OpenAI({ baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/', apiKey: process.env.GEMINI_API_KEY })
   : null;
+// Los modelos 2.5 permiten apagar el "pensamiento" (más rápido); los 3.x solo bajarlo.
+const extraGemini = m => ({ reasoning_effort: /2\.5/.test(m) ? 'none' : 'low' });
 const PROVEEDORES_IA = [
-  gemini && { nombre: 'gemini', cliente: gemini, modelo: GEMINI_MODELO, extra: { reasoning_effort: 'low' }, factorTokens: 3 },
+  gemini && { nombre: `gemini:${GEMINI_MODELO}`, cliente: gemini, modelo: GEMINI_MODELO, extra: extraGemini(GEMINI_MODELO), factorTokens: 3 },
+  gemini && GEMINI_MODELO_RESPALDO && GEMINI_MODELO_RESPALDO !== GEMINI_MODELO && { nombre: `gemini:${GEMINI_MODELO_RESPALDO}`, cliente: gemini, modelo: GEMINI_MODELO_RESPALDO, extra: extraGemini(GEMINI_MODELO_RESPALDO), factorTokens: 3 },
   process.env.OPENROUTER_API_KEY && { nombre: 'openrouter', cliente: openrouter, modelo: IA_MODELO, extra: {}, factorTokens: 1 },
 ].filter(Boolean);
 
-// Reintenta en silencio (el cliente no recibe ningún aviso) solo cuando el error puede ser pasajero.
-// Todo el proceso tiene un tope de tiempo para que el cliente no espere de más.
+// Reintentos silenciosos (el cliente no recibe ningún aviso de espera).
+// Orden: modelo principal -> modelo de respaldo -> OpenRouter, y se repite la vuelta una vez más.
+// Si un modelo está saturado (503) o tarda, se salta al siguiente en vez de insistir en el mismo.
+// Los errores fijos (clave, modelo inexistente, saldo) descartan ese proveedor. Tope total de tiempo.
 const esErrorPasajero = e => !e.status || e.status === 408 || e.status === 429 || e.status >= 500 || e.message === 'Respuesta vacía';
 
-async function completarConIA({ messages, maxTokens = 300, temperature = 0.8, timeout = 12000, presupuestoMs = 25000 }) {
+async function completarConIA({ messages, maxTokens = 300, temperature = 0.8, timeout = 8000, presupuestoMs = 25000 }) {
   const limite = Date.now() + presupuestoMs;
+  const descartados = new Set();
   let ultimoError = new Error('No hay ningún proveedor de IA configurado');
-  for (const p of PROVEEDORES_IA) {
-    for (let intento = 1; intento <= 2; intento++) {
+  for (let ronda = 1; ronda <= 2; ronda++) {
+    for (const p of PROVEEDORES_IA) {
+      if (descartados.has(p.nombre)) continue;
       const restante = limite - Date.now();
       if (restante < 1500) throw ultimoError;
       try {
@@ -64,11 +72,11 @@ async function completarConIA({ messages, maxTokens = 300, temperature = 0.8, ti
         throw new Error('Respuesta vacía');
       } catch (e) {
         ultimoError = e;
-        console.error(`Error IA (${p.nombre}, intento ${intento}/2):`, e.status || '', e.message, JSON.stringify(e.error || ''));
-        if (!esErrorPasajero(e)) break;   // error fijo (clave, modelo, saldo): no sirve repetir, pasa al siguiente proveedor
-        if (intento < 2) await esperar(300);
+        console.error(`Error IA (${p.nombre}, vuelta ${ronda}/2):`, e.status || '', e.message, JSON.stringify(e.error || ''));
+        if (!esErrorPasajero(e)) descartados.add(p.nombre);
       }
     }
+    if (ronda < 2) await esperar(300);
   }
   throw ultimoError;
 }
@@ -395,7 +403,6 @@ REGLAS:
   return completarConIA({
     messages: [{ role: 'system', content: system }, ...obtenerHistorial(numero), { role: 'user', content: texto }],
     maxTokens: 300,
-    timeout: 20000,
   });
 }
 
@@ -407,7 +414,7 @@ async function generarDespedidaEmotiva(bot, nombreCliente, producto) {
           { role: 'user', content: `El cliente se llama ${nombreCliente} y apartó: ${producto}.` },
       ],
       maxTokens: 150,
-      timeout: 15000,
+      presupuestoMs: 12000,
     });
     if (r) return r;
   } catch (e) { /* usamos el respaldo */ }
