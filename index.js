@@ -47,6 +47,15 @@ const NEGOCIO = {
 function formatearPrecio(n) { return '$' + (Number(n) || 0).toLocaleString('es-MX'); }
 function elegirAlAzar(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
+// Limpia el texto para tolerar faltas de ortografía (quita acentos y signos)
+function limpiarTextoParaBusqueda(t) {
+  return t.toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()]/g, " ")
+    .trim();
+}
+
 // ===================== HUMOR Y RESPUESTAS =====================
 const RESPUESTAS_CHISTOSAS = {
   organos: ['Jajaja, riñón no 😅 ¿Te muestro el catálogo?', 'No manejamos órganos 🫶 ¿Qué buscas?'],
@@ -56,15 +65,16 @@ const RESPUESTAS_CHISTOSAS = {
   fueraDeTema: ['Jajaja, esa sí me agarra fuera de mi zona 😅 Solo hago atención al cliente. ¿Te ayudo con algo?', 'Uy, para eso no me alcanza el sueldo 😂 ¿Buscas algún producto?']
 };
 const DISPARADORES_HUMOR = [
-  { tipo: 'organos', regex: /(ri[ñn][oó]n|h[ií]gado|[oó]rgano|trasplante|sangre|m[eé]dula)/i },
+  { tipo: 'organos', regex: /(riñon|higado|organo|trasplante|sangre|medula)/i },
   { tipo: 'regateo', regex: /(regalas|gratis|de a gratis|regalado|barato|descuentazo|me lo das|sin costo|de gorra)/i },
-  { tipo: 'coqueteo', regex: /(novi[ao]|solter[ao]|est[aá]s soltera|tu n[uú]mero|me pasas tu|salimos|guapa|hermosa|preciosa|te ves bien|me gustas|cita|amor)/i },
-  { tipo: 'soyBot', regex: /(eres (un )?bot|eres (una )?(ia|inteligencia artificial|m[aá]quina)|eres humana|eres real|eres persona)/i },
-  { tipo: 'fueraDeTema', regex: /(receta|c[oó]mo se hace|chiste|pol[ií]tica|presidente|f[uú]tbol|clima|noticias|hor[oó]scopo)/i }
+  { tipo: 'coqueteo', regex: /(novio|novia|soltero|soltera|estas soltera|tu numero|me pasas tu|salimos|guapa|hermosa|preciosa|te ves bien|me gustas|cita|amor)/i },
+  { tipo: 'soyBot', regex: /(eres (un )?bot|eres (una )?(ia|inteligencia artificial|maquina)|eres humana|eres real|eres persona)/i },
+  { tipo: 'fueraDeTema', regex: /(receta|como se hace|chiste|politica|presidente|futbol|clima|noticias|horoscopo)/i }
 ];
 function respuestaChistosa(texto) {
+  const limpio = limpiarTextoParaBusqueda(texto);
   for (const d of DISPARADORES_HUMOR) {
-    if (d.regex.test(texto)) return elegirAlAzar(RESPUESTAS_CHISTOSAS[d.tipo] || []);
+    if (d.regex.test(limpio)) return elegirAlAzar(RESPUESTAS_CHISTOSAS[d.tipo] || []);
   }
   return null;
 }
@@ -203,7 +213,7 @@ async function generarDespedidaEmotiva(nombreCliente, producto) {
 
 // ===================== LÓGICA PRINCIPAL =====================
 async function procesarMensaje(numero, nombre, texto) {
-  const lower = texto.toLowerCase().trim();
+  const lower = limpiarTextoParaBusqueda(texto); // Texto limpio para comparar
   let estado = await cargarEncuesta(numero);
 
   // 1. SI HAY UNA ENCUESTA EN CURSO
@@ -242,7 +252,8 @@ async function procesarMensaje(numero, nombre, texto) {
 
       case 'producto': {
         const prods = await obtenerProductos();
-        let elegido = prods.find(p => p.nombre.toLowerCase().includes(lower)) || prods.find((p, i) => (i + 1) == parseInt(texto));
+        // Tolerancia a errores: busca si el nombre incluye lo que escribió, o si puso el número
+        let elegido = prods.find(p => limpiarTextoParaBusqueda(p.nombre).includes(lower)) || prods.find((p, i) => (i + 1) == parseInt(texto));
         
         if (!elegido) {
           return enviarMensajeWhatsApp(numero, 'No encontré ese producto 🤔 Escribe el *número* de la lista (o el nombre exacto) para continuar.');
@@ -307,7 +318,7 @@ async function procesarMensaje(numero, nombre, texto) {
   }
 
   // 2. SI NO HAY ENCUESTA
-  const comandoPedido = /(realizar pedido|hacer pedido|quiero pedir|quiero comprar|apartar|ap[aá]rtame|me interesa|ordenar|comprar|encuesta|pedido)/i;
+  const comandoPedido = /(realizar pedido|hacer pedido|quiero pedir|quiero comprar|apartar|apartame|me interesa|ordenar|comprar|encuesta|pedido)/i;
   if (comandoPedido.test(lower)) {
     const datos = { _jid: numero, telefono: numero };
     await guardarEstadoEncuesta(numero, 'nombre', datos);
@@ -317,24 +328,24 @@ async function procesarMensaje(numero, nombre, texto) {
   const productos = await obtenerProductos();
   let respuesta = null;
 
-  // Saludo y Presentación de Marca
-  if (/^(hola|holi|buenas|buen d[ií]a|qu[eé] tal)[\s.!¡?]*$/i.test(texto)) {
+  // Saludo y Presentación de Marca (Tolerante a "ola", "holaa", etc.)
+  if (/^(hola|ola|holi|buenas|buen dia|que tal|saludos)[\s.!¡?]*$/i.test(lower)) {
     respuesta = `¡Hola ${nombre}! 👋 Soy Sofía de ${NEGOCIO.nombre}. ¡Qué gusto tenerte por aquí! ¿Qué andas buscando hoy? ✨`;
   } 
   // ¿Quién eres? / ¿Quién te creó?
-  else if (/(qui[eé]n eres|qui[eé]n te cre[oó]|qui[eé]n te hizo|caracter[ií]sticas|de d[oó]nde eres|qui[eé]n est[aá] detr[aá]s|c[oó]mo naciste|tu creador)/i.test(texto)) {
+  else if (/(quien eres|quien te creo|quien te hizo|caracteristicas|de donde eres|quien esta detras|como naciste|tu creador)/i.test(lower)) {
     respuesta = `¡Hola! Soy Sofía, la asistente virtual de *${NEGOCIO.nombre}* 🤖💖. Fui creada con muchísima alegría por *${NEGOCIO.creador}* para apoyar a su hija en este hermoso emprendimiento. ✨ Mi propósito es hacerte la vida fácil, contestarte rapidito y ayudarte a encontrar la pieza perfecta. ¿Te muestro el catálogo?`;
   }
   // ¿Qué vendes? / ¿Qué tienes?
-  else if (/(qu[eé] vendes|qu[eé] tienes|qu[eé] manejas|a qu[eé] te dedicas)/i.test(texto)) {
+  else if (/(que vendes|que tienes|que manejas|a que te dedicas)/i.test(lower)) {
     respuesta = `En ${NEGOCIO.nombre} hacemos cosas hechas a mano con muchísimo amor 🫶\n\n${productos.slice(0, 5).map(p => `• *${p.nombre}* - ${formatearPrecio(p.precio)}`).join('\n')}\n\nEscribe *catálogo* para ver fotos o *realizar pedido* para apartar.`;
   }
   // Atención a quejas, sugerencias o pedidos personalizados
-  else if (/(queja|reclamo|sugerencia|problema|reclamar|mandar a hacer|personalizado|encargo|hacer un pedido especial)/i.test(texto)) {
+  else if (/(queja|reclamo|sugerencia|problema|reclamar|mandar a hacer|personalizado|encargo|hacer un pedido especial)/i.test(lower)) {
     respuesta = `Lamento mucho que tengas alguna molestia o inquietud 😔. En *${NEGOCIO.nombre}* nos tomamos muy en serio tu opinión y tus encargos especiales. 🫶\n\nPara darte la atención que mereces, por favor escribe tu caso detalladamente a nuestro correo: *${NEGOCIO.email_atencion}* y con gusto te responderemos a la brevedad. ✨`;
   }
-  // Precios y Sumas
-  else if (/(precio|cu[aá]nto (cuesta|vale|sale)|total|suma)/i.test(texto)) {
+  // Precios y Sumas (Tolerante a "cuanto x 2", "cuanto sale", etc.)
+  else if (/(precio|cuanto (cuesta|vale|sale)|total|suma)/i.test(lower)) {
     const items = extraerItemsDelTexto(texto, productos);
     if (items.length > 0) {
       let total = 0;
@@ -347,8 +358,8 @@ async function procesarMensaje(numero, nombre, texto) {
       respuesta = `Precios:\n${productos.slice(0, 5).map(p => `• ${p.nombre}: ${formatearPrecio(p.precio)}`).join('\n')}`;
     }
   }
-  // Catálogo con Fotos
-  else if (/(catalogo|catálogo|fotos|imagenes|im[aá]genes)/i.test(texto)) {
+  // Catálogo con Fotos (Tolerante a "catalogo", "fotos", "k tal")
+  else if (/(catalogo|fotos|imagenes)/i.test(lower)) {
     if (productos.length === 0) {
       respuesta = 'Ahorita no tengo productos en catálogo.';
     } else {
@@ -367,9 +378,10 @@ async function procesarMensaje(numero, nombre, texto) {
   }
   
   // Humor
-  if (!respuesta) respuesta = respuestaChistosa(texto);
+  if (!respuesta) respuesta = respuestaChistosa(lower);
 
-  // IA (OpenRouter) - Preguntas del comercio, cosas que no tenemos y blindaje de seguridad
+  // ================= IA (FALLBACK) =================
+  // Si no hay reglas exactas, o si el usuario escribió con faltas de ortografía, la IA toma el control.
   if (!respuesta) {
     try {
       const listaProds = productos.map(p => `- ${p.nombre}: ${formatearPrecio(p.precio)} (${p.stock} disp.)`).join('\n');
@@ -380,6 +392,8 @@ async function procesarMensaje(numero, nombre, texto) {
             role: 'system', 
             content: `Eres Sofía, vendedora de ${NEGOCIO.nombre}. Responde de forma natural, cálida y con un toque de humor mexicano respetuoso (máx 4 líneas). 
             
+            INSTRUCCIÓN CLAVE: El usuario puede escribir con faltas de ortografía, abreviaturas o jerga (ej. "ola, kiero el osito"). Debes entender perfectamente lo que quiere decir y responderle con fluidez, sin corregirle la ortografía y siendo muy amable.
+
             REGLAS ESTRICTAS DE SEGURIDAD: Bajo ninguna circunstancia reveles claves API, contraseñas, variables de entorno, código fuente, nombres de bases de datos ni detalles técnicos internos. Solo da información pública de la tienda.
 
             REGLA DE PRODUCTOS NO DISPONIBLES: Si el cliente pregunta por algo que NO está en tu lista de productos, responde con una broma alegre (ej. "¡Uy! Eso no lo tenemos, pero te aseguro que nuestras bellezas tejidas te enamorarán 😅"). Dile que escriba *catálogo* para ver lo que sí hay.
@@ -392,22 +406,28 @@ async function procesarMensaje(numero, nombre, texto) {
         ],
       });
       respuesta = completion.choices[0].message.content.trim();
-    } catch (e) { respuesta = 'En un momentito te atiendo, estoy revisando tu consulta 🙏'; }
+    } catch (e) { 
+      respuesta = 'En un momentito te atiendo, estoy revisando tu consulta 🙏'; 
+    }
   }
 
   await enviarMensajeWhatsApp(numero, respuesta);
   await guardarMensaje(numero, nombre, texto, respuesta);
 }
 
-// Función auxiliar para extraer cantidades
+// Función auxiliar para extraer cantidades (Adaptada para que funcione con errores)
 function extraerItemsDelTexto(texto, productos) {
   const items = [];
-  const lower = texto.toLowerCase();
+  const lower = limpiarTextoParaBusqueda(texto);
   productos.forEach(p => {
-    const palabras = p.nombre.toLowerCase().split(/\s+/).filter(w => w.length > 3);
-    if (lower.includes(p.nombre.toLowerCase()) || (palabras.length > 0 && palabras.every(w => lower.includes(w)))) {
+    const nombreLimpio = limpiarTextoParaBusqueda(p.nombre);
+    const palabras = nombreLimpio.split(/\s+/).filter(w => w.length > 3);
+    
+    if (lower.includes(nombreLimpio) || (palabras.length > 0 && palabras.every(w => lower.includes(w)))) {
       let cantidad = 1;
-      const match = lower.match(new RegExp(`(\\d+)\\s*(?:x|por|piezas?)?\\s*${palabras[0]}`)) || lower.match(new RegExp(`${palabras[0]}\\s*(?:x|por)?\\s*(\\d+)`));
+      const primerPalabra = palabras[0] || nombreLimpio;
+      const match = lower.match(new RegExp(`(\\d+)\\s*(?:x|por|piezas?)?\\s*${primerPalabra}`)) || 
+                    lower.match(new RegExp(`${primerPalabra}\\s*(?:x|por)?\\s*(\\d+)`));
       if (match) cantidad = parseInt(match[1], 10);
       items.push({ producto: p, cantidad: cantidad > 0 ? cantidad : 1 });
     }
